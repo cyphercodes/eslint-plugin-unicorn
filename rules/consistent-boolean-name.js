@@ -72,6 +72,7 @@ const booleanBinaryOperators = new Set([
 const boolean = 'boolean';
 const nonBoolean = 'non-boolean';
 const unknown = 'unknown';
+const notPromise = 'not-promise';
 const nullishTypeAnnotationTypes = new Set([
 	'TSNullKeyword',
 	'TSUndefinedKeyword',
@@ -384,7 +385,23 @@ function combineVariableBooleanStates(states) {
 	return combineBooleanStates(states);
 }
 
-function getTypeBooleanState(type, checker, visitedTypes = new Set(), functionTypesAreBoolean = true) {
+function getPromisedTypeBooleanState(type, checker, visitedTypes, promiseTypesAreBoolean) {
+	if (!promiseTypesAreBoolean) {
+		return notPromise;
+	}
+
+	const promisedType = checker.getPromisedTypeOfPromise?.(type);
+	return promisedType
+		? getTypeBooleanState(promisedType, checker, visitedTypes, {functionTypesAreBoolean: false})
+		: notPromise;
+}
+
+function getTypeBooleanState(type, checker, visitedTypes = new Set(), typeState) {
+	const {
+		functionTypesAreBoolean = true,
+		promiseTypesAreBoolean = false,
+	} = typeState ?? {};
+
 	if (!type) {
 		return unknown;
 	}
@@ -404,23 +421,29 @@ function getTypeBooleanState(type, checker, visitedTypes = new Set(), functionTy
 
 	if (isTypeParameterType(type)) {
 		const constraint = type.getConstraint();
-		const result = constraint ? getTypeBooleanState(constraint, checker, visitedTypes, functionTypesAreBoolean) : unknown;
+		const result = constraint ? getTypeBooleanState(constraint, checker, visitedTypes, {functionTypesAreBoolean, promiseTypesAreBoolean}) : unknown;
 		visitedTypes.delete(type);
 		return result;
 	}
 
 	const nonNullableType = checker.getNonNullableType(type);
 	if (nonNullableType !== type) {
-		const result = getTypeBooleanState(nonNullableType, checker, visitedTypes, functionTypesAreBoolean);
+		const result = getTypeBooleanState(nonNullableType, checker, visitedTypes, {functionTypesAreBoolean, promiseTypesAreBoolean});
 		visitedTypes.delete(type);
 		return result;
+	}
+
+	const stateFromPromisedType = getPromisedTypeBooleanState(type, checker, visitedTypes, promiseTypesAreBoolean);
+	if (stateFromPromisedType !== notPromise) {
+		visitedTypes.delete(type);
+		return stateFromPromisedType;
 	}
 
 	if (type.isUnion()) {
 		const result = combineBooleanStates(
 			type.types
 				.filter(type => !isNullishType(type))
-				.map(type => getTypeBooleanState(type, checker, visitedTypes, functionTypesAreBoolean)),
+				.map(type => getTypeBooleanState(type, checker, visitedTypes, {functionTypesAreBoolean, promiseTypesAreBoolean})),
 		);
 		visitedTypes.delete(type);
 		return result;
@@ -429,7 +452,7 @@ function getTypeBooleanState(type, checker, visitedTypes = new Set(), functionTy
 	const signatures = type.getCallSignatures();
 	if (signatures.length > 0) {
 		const result = functionTypesAreBoolean
-			? combineBooleanStates(signatures.map(signature => getTypeBooleanState(signature.getReturnType(), checker, visitedTypes, false)))
+			? combineBooleanStates(signatures.map(signature => getTypeBooleanState(signature.getReturnType(), checker, visitedTypes, {functionTypesAreBoolean: false, promiseTypesAreBoolean: true})))
 			: nonBoolean;
 		visitedTypes.delete(type);
 		return result;
@@ -437,7 +460,7 @@ function getTypeBooleanState(type, checker, visitedTypes = new Set(), functionTy
 
 	const constraint = checker.getBaseConstraintOfType(type);
 	if (constraint && constraint !== type) {
-		const result = getTypeBooleanState(constraint, checker, visitedTypes, functionTypesAreBoolean);
+		const result = getTypeBooleanState(constraint, checker, visitedTypes, {functionTypesAreBoolean, promiseTypesAreBoolean});
 		visitedTypes.delete(type);
 		return result;
 	}
@@ -464,7 +487,7 @@ function getTypeInformationBooleanState(node, context, functionTypesAreBoolean =
 			parserServices.getTypeAtLocation(node),
 			parserServices.program.getTypeChecker(),
 			new Set(),
-			functionTypesAreBoolean,
+			{functionTypesAreBoolean},
 		);
 	} catch {
 		return unknown;
@@ -477,9 +500,21 @@ function getTypeReferenceName(typeName) {
 	}
 }
 
+const getTypeReferenceTypeArguments = node => node.typeArguments?.params ?? node.typeParameters?.params ?? [];
+
+function getPromiseTypeArgument(node) {
+	if (getTypeReferenceName(node.typeName) !== 'Promise') {
+		return;
+	}
+
+	const typeArguments = getTypeReferenceTypeArguments(node);
+	return typeArguments.length === 1 ? typeArguments[0] : undefined;
+}
+
 const getTypeState = typeState => ({
 	visitedTypeReferenceNames: new Set(),
 	functionTypesAreBoolean: true,
+	promiseTypesAreBoolean: false,
 	...typeState,
 });
 
@@ -489,7 +524,12 @@ function getTypeMembersBooleanState(members, context, scope, typeState) {
 
 	if (callSignatures.length > 0) {
 		return normalizedTypeState.functionTypesAreBoolean
-			? combineBooleanStates(callSignatures.map(member => getTypeAnnotationBooleanState(member.returnType, context, scope, {...normalizedTypeState, functionTypesAreBoolean: false})))
+			? combineBooleanStates(callSignatures.map(member => getTypeAnnotationBooleanState(
+				member.returnType,
+				context,
+				scope,
+				{...normalizedTypeState, functionTypesAreBoolean: false, promiseTypesAreBoolean: true},
+			)))
 			: nonBoolean;
 	}
 
@@ -499,6 +539,11 @@ function getTypeMembersBooleanState(members, context, scope, typeState) {
 function getTypeReferenceBooleanState(node, context, scope, typeState) {
 	const normalizedTypeState = getTypeState(typeState);
 	const {visitedTypeReferenceNames} = normalizedTypeState;
+	const promiseTypeArgument = normalizedTypeState.promiseTypesAreBoolean ? getPromiseTypeArgument(node) : undefined;
+	if (promiseTypeArgument) {
+		return getTypeAnnotationBooleanState(promiseTypeArgument, context, scope, {...normalizedTypeState, promiseTypesAreBoolean: false});
+	}
+
 	const name = getTypeReferenceName(node.typeName);
 	if (!name || visitedTypeReferenceNames.has(name)) {
 		return unknown;
@@ -574,7 +619,7 @@ function getTypeAnnotationBooleanState(node, context, scope, typeState) {
 
 	if (node?.type === 'TSFunctionType') {
 		return normalizedTypeState.functionTypesAreBoolean
-			? getTypeAnnotationBooleanState(node.returnType, context, scope, {...normalizedTypeState, functionTypesAreBoolean: false})
+			? getTypeAnnotationBooleanState(node.returnType, context, scope, {...normalizedTypeState, functionTypesAreBoolean: false, promiseTypesAreBoolean: true})
 			: nonBoolean;
 	}
 
@@ -594,7 +639,7 @@ function getTypeAnnotationBooleanState(node, context, scope, typeState) {
 }
 
 function getFunctionBooleanState(node, context, visitedVariables = new Set()) {
-	if (node.async || node.generator) {
+	if (node.generator) {
 		return nonBoolean;
 	}
 
@@ -604,7 +649,7 @@ function getFunctionBooleanState(node, context, visitedVariables = new Set()) {
 	}
 
 	const scope = context.sourceCode.getScope(node);
-	const stateFromReturnType = getTypeAnnotationBooleanState(node.returnType, context, scope, {functionTypesAreBoolean: false});
+	const stateFromReturnType = getTypeAnnotationBooleanState(node.returnType, context, scope, {functionTypesAreBoolean: false, promiseTypesAreBoolean: true});
 	if (stateFromReturnType !== unknown) {
 		return stateFromReturnType;
 	}
@@ -978,7 +1023,7 @@ function getExplicitPropertyBooleanState(node, context) {
 	}
 
 	if (node.type === 'TSMethodSignature') {
-		return getTypeAnnotationBooleanState(node.returnType, context, sourceCode.getScope(node), {functionTypesAreBoolean: false});
+		return getTypeAnnotationBooleanState(node.returnType, context, sourceCode.getScope(node), {functionTypesAreBoolean: false, promiseTypesAreBoolean: true});
 	}
 
 	return unknown;
