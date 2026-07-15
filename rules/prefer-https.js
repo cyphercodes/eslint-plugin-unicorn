@@ -5,6 +5,24 @@ const messages = {
 	[MESSAGE_ID]: 'Prefer HTTPS over HTTP.',
 };
 
+const schema = [
+	{
+		type: 'object',
+		additionalProperties: false,
+		properties: {
+			allowedUrls: {
+				type: 'array',
+				description: 'Exact HTTP URLs that are allowed to remain unchanged.',
+				uniqueItems: true,
+				items: {
+					type: 'string',
+					pattern: '^http://',
+				},
+			},
+		},
+	},
+];
+
 const HTTP_URL = /(?<![\w+\-.])http:\/\/(?<authority>[^\s!"#'(),/;<>?\\\]`{}]+)/gu;
 // Like `HTTP_URL`, but captures the full URL (including the path) so it can be
 // compared against known namespace URIs. Sticky so it matches at a given index.
@@ -80,9 +98,16 @@ function isWellKnownXmlNamespace(text, matchIndex) {
 	return match !== null && XML_NAMESPACES.has(match[0]);
 }
 
+function getFullHttpUrl(text, matchIndex) {
+	HTTP_URL_FULL.lastIndex = matchIndex;
+	return HTTP_URL_FULL.exec(text)?.[0];
+}
+
 /** @param {import('eslint').Rule.RuleContext} context */
 const create = context => {
 	let isChecked = false;
+	const [{allowedUrls}] = context.options;
+	const allowedUrlsSet = new Set(allowedUrls);
 
 	onRoot(context, node => {
 		if (isChecked) {
@@ -96,8 +121,9 @@ const create = context => {
 
 		for (const match of text.matchAll(HTTP_URL)) {
 			const start = match.index;
+			const fullUrl = getFullHttpUrl(text, start);
 
-			if (isWellKnownXmlNamespace(text, start) || isXmlNamespaceValue(text, start)) {
+			if (allowedUrlsSet.has(fullUrl) || isWellKnownXmlNamespace(text, start) || isXmlNamespaceValue(text, start)) {
 				continue;
 			}
 
@@ -130,6 +156,8 @@ const config = {
 			recommended: true,
 		},
 		fixable: 'code',
+		schema,
+		defaultOptions: [{allowedUrls: []}],
 		messages,
 		languages: [
 			'*',

@@ -66,6 +66,14 @@ ruleTest.snapshot({
 		'const ns = "http://schemas.xmlsoap.org/soap/envelope/";',
 		'const ns = "http://purl.org/dc/elements/1.1/";',
 		'const ns = "http://www.sitemaps.org/schemas/sitemap/0.9";',
+		{
+			code: 'const algorithm = "http://www.w3.org/2000/09/xmldsig#rsa-sha1";',
+			options: [{allowedUrls: ['http://www.w3.org/2000/09/xmldsig#rsa-sha1']}],
+		},
+		{
+			code: 'const urls = ["http://example.com/a", "http://example.com/b"];',
+			options: [{allowedUrls: ['http://example.com/a', 'http://example.com/b']}],
+		},
 	],
 	invalid: [
 		'const url = "http://sindresorhus.com";',

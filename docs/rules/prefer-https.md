@@ -17,6 +17,21 @@ URLs without a public-looking top-level domain are ignored. For example, `http:/
 
 Well-known XML namespace URIs are also ignored. These are opaque identifiers that happen to use the `http:` scheme (for example, SVG's `http://www.w3.org/2000/svg`); rewriting them to `https:` would break XML and DOM parsing.
 
+Use `allowedUrls` for other exact HTTP identifiers that must not be rewritten, such as XML signature algorithm URIs.
+
+```js
+{
+	'unicorn/prefer-https': [
+		'error',
+		{
+			allowedUrls: [
+				'http://www.w3.org/2000/09/xmldsig#rsa-sha1',
+			],
+		},
+	],
+}
+```
+
 ## Examples
 
 ```js
